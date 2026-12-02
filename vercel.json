@@ -1,3 +1,13 @@
 {
-  "buildCommand": "pnpm payload migrate && pnpm seed:content && pnpm build"
+  "buildCommand": "pnpm payload migrate && pnpm seed:content && pnpm build",
+  "crons": [
+    {
+      "path": "/api/internal/calendar-check",
+      "schedule": "7 5 * * *"
+    },
+    {
+      "path": "/api/internal/instagram-sync",
+      "schedule": "17 6 * * *"
+    }
+  ]
 }

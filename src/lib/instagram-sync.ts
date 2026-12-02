@@ -291,12 +291,14 @@ async function importPosts(payload: Payload, raw: unknown, profileUrl: string): 
   return imported
 }
 
-export async function syncInstagram(payload: Payload, manual = false): Promise<Record<string, unknown>> {
+export async function syncInstagram(payload: Payload, manual = false, expectedSnapshotId?: string): Promise<Record<string, unknown>> {
   const key = process.env.BRIGHTDATA_API_KEY
   const profileUrl = instagramProfileUrl(process.env.INSTAGRAM_PROFILE_URL)
   if (!key || !profileUrl) throw new Error('BRIGHTDATA_API_KEY and a valid INSTAGRAM_PROFILE_URL are required')
   const status = await payload.findGlobal({ slug: 'instagram-sync-status', depth: 0 })
   const now = new Date()
+  // Delayed or repeated webhook deliveries must never start another paid collection.
+  if (expectedSnapshotId && status.snapshotId !== expectedSnapshotId) return { state: 'ignored' }
   if (status.snapshotId) {
     if (status.startedAt && now.getTime() - new Date(status.startedAt).getTime() > 48 * 60 * 60 * 1000) {
       await payload.updateGlobal({ slug: 'instagram-sync-status', data: { snapshotId: null, lastError: 'Bright Data snapshot did not finish within 48 hours' } })
@@ -316,7 +318,26 @@ export async function syncInstagram(payload: Payload, manual = false): Promise<R
     return { state: 'imported', imported }
   }
   if (!manual && status.startedAt && status.profileUrl === profileUrl && now.getTime() - new Date(status.startedAt).getTime() < intervalMs) return { state: 'waiting', nextRunAt: new Date(new Date(status.startedAt).getTime() + intervalMs).toISOString() }
-  const triggered = object(await brightRequest(`/trigger?dataset_id=${datasetId}&include_errors=true`, key, {
+  const params = new URLSearchParams({ dataset_id: datasetId, include_errors: 'true' })
+  const webhookUrl = process.env.INSTAGRAM_WEBHOOK_URL || (
+    process.env.VERCEL_ENV === 'production' && process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}/api/internal/instagram-sync`
+      : undefined
+  )
+  if (webhookUrl) {
+    const url = new URL(webhookUrl)
+    const secret = process.env.CRON_SECRET
+    if (url.protocol !== 'https:' || url.username || url.password || !secret || secret.length < 32) {
+      throw new Error('Instagram webhook requires an HTTPS URL and CRON_SECRET of at least 32 characters')
+    }
+    params.set('endpoint', url.toString())
+    params.set('auth_header', `Bearer ${secret}`)
+    params.set('format', 'json')
+    params.set('uncompressed_webhook', 'true')
+  } else if (process.env.VERCEL_ENV === 'production') {
+    throw new Error('Instagram webhook URL is missing in production')
+  }
+  const triggered = object(await brightRequest(`/trigger?${params}`, key, {
     method: 'POST', body: JSON.stringify([{ url: profileUrl }]),
   }))
   const snapshotId = nonEmpty(triggered?.snapshot_id)
@@ -325,8 +346,8 @@ export async function syncInstagram(payload: Payload, manual = false): Promise<R
   return { state: 'started', startedAt: now.toISOString() }
 }
 
-export async function runInstagramSync(payload: Payload, manual = false): Promise<Record<string, unknown>> {
-  try { return await syncInstagram(payload, manual) }
+export async function runInstagramSync(payload: Payload, manual = false, expectedSnapshotId?: string): Promise<Record<string, unknown>> {
+  try { return await syncInstagram(payload, manual, expectedSnapshotId) }
   catch (error) {
     try {
       await payload.updateGlobal({ slug: 'instagram-sync-status', data: { lastError: error instanceof Error ? error.message : 'Instagram sync failed' } })

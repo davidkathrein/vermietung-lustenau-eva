@@ -12,6 +12,7 @@ const originalUrl = process.env.INSTAGRAM_PROFILE_URL
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
   if (originalKey === undefined) delete process.env.BRIGHTDATA_API_KEY
   else process.env.BRIGHTDATA_API_KEY = originalKey
   if (originalUrl === undefined) delete process.env.INSTAGRAM_PROFILE_URL
@@ -147,7 +148,7 @@ describe('Instagram sync', () => {
       findGlobal: vi.fn(async () => ({
         snapshotId: 'snap_reconnect',
         profileUrl: 'https://www.instagram.com/example/',
-        startedAt: '2026-09-19T10:00:00.000Z',
+        startedAt: new Date().toISOString(),
       })),
       updateGlobal: vi.fn(),
       find: vi.fn(async ({ collection }: { collection: string }) => collection === 'media'
@@ -186,7 +187,7 @@ describe('Instagram sync', () => {
       findGlobal: vi.fn(async () => ({
         snapshotId: 'snap_upgrade',
         profileUrl: 'https://www.instagram.com/example/',
-        startedAt: '2026-09-19T10:00:00.000Z',
+        startedAt: new Date().toISOString(),
       })),
       updateGlobal: vi.fn(),
       find: vi.fn(async () => ({ docs: [{ id: 7, image: 12, sourceProfile: 'https://www.instagram.com/example/' }] })),
@@ -222,7 +223,7 @@ describe('Instagram sync', () => {
       findGlobal: vi.fn(async () => ({
         snapshotId: 'snap_editorial',
         profileUrl: 'https://www.instagram.com/example/',
-        startedAt: '2026-09-19T10:00:00.000Z',
+        startedAt: new Date().toISOString(),
       })),
       updateGlobal: vi.fn(),
       find: vi.fn(async () => ({ docs: [{ id: 8, image: 13, sourceProfile: 'https://www.instagram.com/example/' }] })),
@@ -242,6 +243,35 @@ describe('Instagram sync', () => {
     await expect(syncInstagram(payload)).resolves.toEqual({ state: 'imported', imported: 0 })
     expect(update).not.toHaveBeenCalled()
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('registers an authenticated webhook for production collections', async () => {
+    vi.stubEnv('VERCEL_ENV', 'production')
+    vi.stubEnv('VERCEL_PROJECT_PRODUCTION_URL', 'example.com')
+    vi.stubEnv('CRON_SECRET', 'a'.repeat(32))
+    process.env.BRIGHTDATA_API_KEY = 'test-key'
+    process.env.INSTAGRAM_PROFILE_URL = 'https://www.instagram.com/example/'
+    const payload = {
+      findGlobal: vi.fn().mockResolvedValue({}),
+      updateGlobal: vi.fn(),
+    } as unknown as Payload
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ snapshot_id: 'snap_new' }))
+    expect(await syncInstagram(payload)).toMatchObject({ state: 'started' })
+    const url = new URL(String(fetchMock.mock.calls[0][0]))
+    expect(url.searchParams.get('endpoint')).toBe('https://example.com/api/internal/instagram-sync')
+    expect(url.searchParams.get('auth_header')).toBe(`Bearer ${'a'.repeat(32)}`)
+    expect(url.searchParams.get('uncompressed_webhook')).toBe('true')
+  })
+
+  it('ignores repeated or outdated webhook deliveries without starting a collection', async () => {
+    process.env.BRIGHTDATA_API_KEY = 'test-key'
+    process.env.INSTAGRAM_PROFILE_URL = 'https://www.instagram.com/example/'
+    const findGlobal = vi.fn().mockResolvedValueOnce({ snapshotId: null }).mockResolvedValueOnce({ snapshotId: 'snap_new' })
+    const payload = { findGlobal } as unknown as Payload
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+    expect(await syncInstagram(payload, false, 'snap_old')).toEqual({ state: 'ignored' })
+    expect(await syncInstagram(payload, false, 'snap_old')).toEqual({ state: 'ignored' })
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('starts a snapshot, waits, then imports without overwriting existing editorial content', async () => {
@@ -270,7 +300,7 @@ describe('Instagram sync', () => {
     expect(fetchMock.mock.calls[0][0]).toBe('https://api.brightdata.com/datasets/v3/trigger?dataset_id=gd_l1vikfch901nx3by4&include_errors=true')
     expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual([{ url: 'https://www.instagram.com/example/' }])
     expect(await syncInstagram(payload)).toMatchObject({ state: 'running' })
-    expect(await syncInstagram(payload)).toEqual({ state: 'imported', imported: 1 })
+    expect(await syncInstagram(payload, false, 'snap_123')).toEqual({ state: 'imported', imported: 1 })
     expect(posts.get('123')).toMatchObject({ caption: 'Original', sourceProfile: 'https://www.instagram.com/example/', visible: true })
     expect(state.snapshotId).toBeNull()
     expect(await syncInstagram(payload)).toMatchObject({ state: 'waiting' })
