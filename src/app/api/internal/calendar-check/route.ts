@@ -25,7 +25,10 @@ export async function GET(request: Request): Promise<Response> {
       const existing = (await payload.find({ collection: 'calendar-health', where: { key: { equals: key } }, limit: 1, depth: 0 })).docs[0]
       const now = new Date().toISOString()
       let healthy = false
-      try { await probeFeed(url); healthy = true } catch { summary.failures += 1 }
+      try { await probeFeed(url); healthy = true } catch {
+        await new Promise((resolve) => setTimeout(resolve, 1_000))
+        try { await probeFeed(url); healthy = true } catch { summary.failures += 1 }
+      }
 
       const sendNotice = async (subject: string, text: string): Promise<boolean> => {
         if (!mailReady) { summary.emailPending += 1; return false }
@@ -45,7 +48,7 @@ export async function GET(request: Request): Promise<Response> {
       } else {
         const consecutiveFailures = (existing?.consecutiveFailures ?? 0) + 1
         let alertedAt = existing?.alertedAt ?? undefined
-        if (consecutiveFailures >= 3 && !alertedAt && await sendNotice(`Kalender nicht erreichbar: ${unit.name} / ${provider}`, `Der ${provider}-Kalender für ${unit.name} war bei ${consecutiveFailures} aufeinanderfolgenden Prüfungen nicht erreichbar. Bitte Verbindung und Belegung manuell prüfen. Letzter Fehlversuch: ${now}.`)) {
+        if (!alertedAt && await sendNotice(`Kalender nicht erreichbar: ${unit.name} / ${provider}`, `Der ${provider}-Kalender für ${unit.name} ist auch nach einem erneuten Versuch nicht erreichbar. Bitte Verbindung und Belegung manuell prüfen. Letzter Fehlversuch: ${now}.`)) {
           alertedAt = now
           summary.alertsSent += 1
         }
